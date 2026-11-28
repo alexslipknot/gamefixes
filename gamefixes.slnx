@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="NFSMW/NFSMW.vcxproj" Id="fc3e2231-5acf-40b0-bd1c-2c7d523b190a" />
+  <Project Path="NFSPS/NFSPS.vcxproj" Id="b7a0393d-7ad2-4222-8d41-22a230241f3c" />
+</Solution>
