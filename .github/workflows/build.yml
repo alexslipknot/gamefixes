@@ -35,10 +35,10 @@ jobs:
     - name: Build ${{ matrix.project }}
       shell: pwsh
       run: |
-        msbuild "$env:SOLUTION" `
-          /t:"${{ matrix.project }}" `
+        msbuild "${{ matrix.project }}/${{ matrix.project }}.vcxproj" `
           /p:Configuration=$env:CONFIGURATION `
           /p:Platform=$env:PLATFORM `
+          /p:SolutionDir=$env:GITHUB_WORKSPACE\ `
           /m /nologo /verbosity:minimal
 
     - name: Verify output exists
