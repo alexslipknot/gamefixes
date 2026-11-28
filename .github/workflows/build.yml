@@ -1,0 +1,83 @@
+name: Build
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+env:
+  SOLUTION: gamefixes.slnx
+  CONFIGURATION: Release
+  PLATFORM: Win32
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: NFSMW
+            archive: NFSMostWanted
+          - project: NFSPS
+            archive: NFSProStreet
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+
+    - name: Setup MSBuild
+      uses: microsoft/setup-msbuild@v2
+
+    - name: Build ${{ matrix.project }}
+      shell: pwsh
+      run: |
+        msbuild "$env:SOLUTION" `
+          /t:"${{ matrix.project }}" `
+          /p:Configuration=$env:CONFIGURATION `
+          /p:Platform=$env:PLATFORM `
+          /m /nologo /verbosity:minimal
+
+    - name: Verify output exists
+      shell: pwsh
+      run: |
+        $dll = "${{ matrix.project }}/build/Release/dinput8.dll"
+        if (-not (Test-Path $dll)) { throw "Missing $dll" }
+        Get-Item $dll | Format-List FullName, Length, @{n='Version';e={$_.VersionInfo.FileVersion}}
+
+    - name: Package
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force -Path dist | Out-Null
+        Compress-Archive -Path "${{ matrix.project }}/build/Release/dinput8.dll" `
+                         -DestinationPath "dist/${{ matrix.archive }}.zip" -Force
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.archive }}
+        path: dist/${{ matrix.archive }}.zip
+        if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+    - name: Download all artifacts
+      uses: actions/download-artifact@v4
+      with:
+        path: dist
+        merge-multiple: true
+
+    - name: Create GitHub Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release create "${{ github.ref_name }}" dist/*.zip \
+          --repo "${{ github.repository }}" \
+          --title "${{ github.ref_name }}" \
+          --generate-notes
