@@ -19,6 +19,8 @@ static const int CFG_FMV_FILL = 1;
 static const int CFG_FORCE_VSYNC_OFF = 0;
 static const int CFG_FRAME_RATE = 1;
 static const int CFG_FPS_LIMIT = -1;
+static const int CFG_FIX_REFRESH = 1;
+static const int CFG_REFRESH_RATE = 0;
 static const int CFG_TIRE_FIX = 1;
 static const int CFG_FOV_FIX = 1;
 
@@ -848,17 +850,40 @@ static void WaitForFrame(void)
     g_nextFrame += period;
 }
 
+static int g_refreshHz = 60;
+
+static int ComputeLimit(void)
+{
+    int limit;
+
+    if (CFG_FPS_LIMIT > 0) limit = CFG_FPS_LIMIT;
+    else limit = CFG_FPS_LIMIT == -2 ? g_refreshHz * 2 : g_refreshHz;
+
+    if (limit < 30) limit = 30;
+    if (limit > 1000) limit = 1000;
+    return limit;
+}
+
 static double __fastcall SimService(uintptr_t sim, void* edx, uint8_t forceSteps)
 {
     int32_t* lastTicks = (int32_t*)(sim + 0x14);
     float* totalTime = (float*)(sim + 0x18);
     float* fraction = (float*)(sim + 0x1C);
-    float step = *(float*)(sim + 0x20);
+    float step;
     int32_t ticks = 0;
     float elapsed, due;
     uint32_t steps;
 
     (void)edx;
+    {
+        float newStep = 1.0f / (float)ComputeLimit();
+        if (newStep != g_stepTime) {
+            g_stepTime = newStep;
+            *(float*)(sim + 0x20) = newStep;
+            Log("simulation rate set to %d steps per second", ComputeLimit());
+        }
+    }
+    step = *(float*)(sim + 0x20);
     ((void(__fastcall*)(uintptr_t, void*, int32_t*))g_getTime)(sim, NULL, &ticks);
     elapsed = (float)(ticks - *lastTicks) * 0.00025f;
     *lastTicks = ticks;
@@ -982,10 +1007,19 @@ static __declspec(naked) void SimTimeStub(void)
 static int DesktopRefresh(void)
 {
     DEVMODEA dm;
+    HDC dc;
+    int hz = 0;
+
     memset(&dm, 0, sizeof(dm));
     dm.dmSize = sizeof(dm);
     if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) return (int)dm.dmDisplayFrequency;
-    return 60;
+
+    dc = GetDC(NULL);
+    if (dc) {
+        hz = GetDeviceCaps(dc, VREFRESH);
+        ReleaseDC(NULL, dc);
+    }
+    return hz > 1 ? hz : 0;
 }
 
 static void ApplyFrameRate(void)
@@ -998,17 +1032,16 @@ static void ApplyFrameRate(void)
     uint8_t* leader = Need("leaderboard", "8B 95 28 02 00 00 4A 8B C2 85 C0 53 57 89 95 28 02 00 00", 0);
     uint8_t* simTime = Need("simTime", "D9 05 ? ? ? ? 8B 0D ? ? ? ? D8 46 1C 8B D8 A1 ? ? ? ? 41 D9 1D ? ? ? ? 3B C7 89 0D", 0);
     LARGE_INTEGER freq;
-    int limit = CFG_FPS_LIMIT, i;
+    int limit, i;
     uint8_t jmpShort = 0xEB;
     int32_t rel;
 
     if (!step || !service || !real || !front || !memcard || !leader || !simTime) return;
 
-    if (limit == -2) limit = DesktopRefresh() * 2;
-    else if (limit <= 0) limit = DesktopRefresh();
-    if (limit < 30) limit = 30;
-    if (limit > 1000) limit = 1000;
+    if (DesktopRefresh() > 0) g_refreshHz = DesktopRefresh();
+    limit = ComputeLimit();
     g_stepTime = 1.0f / (float)limit;
+    Log("desktop refresh: %d Hz", g_refreshHz);
 
     QueryPerformanceFrequency(&freq);
     g_qpcFreq = freq.QuadPart;
@@ -1051,6 +1084,52 @@ static void ApplyFrameRate(void)
     Log("frame rate applied: %d steps per second", limit);
 }
 
+static uint32_t* g_presentParams;
+static void(__cdecl* g_origBuildPresent)(int, int);
+
+static int PickRefresh(int w, int h)
+{
+    DEVMODEA dm;
+    int i, best = 0, wanted = 0;
+
+    for (i = 0; ; i++) {
+        memset(&dm, 0, sizeof(dm));
+        dm.dmSize = sizeof(dm);
+        if (!EnumDisplaySettingsA(NULL, i, &dm)) break;
+        if ((int)dm.dmPelsWidth != w || (int)dm.dmPelsHeight != h || dm.dmBitsPerPel < 32) continue;
+        if ((int)dm.dmDisplayFrequency > best) best = (int)dm.dmDisplayFrequency;
+        if (CFG_REFRESH_RATE > 0 && (int)dm.dmDisplayFrequency == CFG_REFRESH_RATE) wanted = CFG_REFRESH_RATE;
+    }
+    return wanted ? wanted : best;
+}
+
+static void __cdecl BuildPresentHook(int w, int h)
+{
+    g_origBuildPresent(w, h);
+    if (g_presentParams[8] == 0) {
+        int hz = PickRefresh(w, h);
+        if (hz > 1) {
+            g_presentParams[12] = (uint32_t)hz;
+            g_refreshHz = hz;
+        }
+        Log("present parameters: %dx%d fullscreen, refresh set to %d Hz", w, h, hz);
+    }
+    else if (DesktopRefresh() > 0) {
+        g_refreshHz = DesktopRefresh();
+        Log("present parameters: %dx%d windowed, desktop refresh %d Hz", w, h, g_refreshHz);
+    }
+}
+
+static void ApplyRefreshFix(void)
+{
+    uint8_t* p = Need("buildPresentParameters", "57 33 C0 B9 0E 00 00 00 BF 2C E8 93 00 F3 AB A1 F0 2B 98 00", 0);
+    if (!p) return;
+    g_presentParams = *(uint32_t**)(p + 9);
+    g_origBuildPresent = (void(__cdecl*)(int, int))MakeTail(p, 8, p + 8);
+    WriteJmp(p, (void*)BuildPresentHook);
+    Log("refresh fix applied");
+}
+
 static void Init(void)
 {
     Log("init, base=%p", (void*)GetModuleHandleW(NULL));
@@ -1058,6 +1137,7 @@ static void Init(void)
     if (CFG_ALL_RESOLUTIONS) ApplyResolutions();
     if (CFG_FORCE_VSYNC_OFF) ApplyVsyncOff();
     if (CFG_FRAME_RATE)      ApplyFrameRate();
+    if (CFG_FIX_REFRESH)     ApplyRefreshFix();
     if (CFG_FOV_FIX)         ApplyProjectionFix();
     if (CFG_TIRE_FIX)        ApplyTireFix();
 }
