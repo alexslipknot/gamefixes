@@ -24,6 +24,8 @@ jobs:
             archive: NFSMostWanted
           - project: NFSPS
             archive: NFSProStreet
+          - project: Oblivion
+            archive: Oblivion
 
     steps:
     - name: Checkout
