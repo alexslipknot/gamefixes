@@ -22,6 +22,8 @@ jobs:
         include:
           - project: NFSMW
             archive: NFSMostWanted
+          - project: NFSC
+            archive: NFSCarbon
           - project: NFSPS
             archive: NFSProStreet
           - project: Oblivion
